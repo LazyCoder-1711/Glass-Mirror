@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +49,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppFont.load(this)
         setContent { GlassTheme { Root() } }
     }
 
@@ -77,8 +78,7 @@ private fun update(f: (DeviceSettings) -> DeviceSettings) {
 
 @Composable
 private fun Root() {
-    Box(Modifier.fillMaxSize()) {
-        AuroraBackground()
+    GlassScreen {
         Column(
             Modifier
                 .fillMaxSize()
@@ -96,6 +96,7 @@ private fun Root() {
             DisplayCard()
             WeatherCard()
             ArtworkCard()
+            FontCard()
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -187,7 +188,7 @@ private fun NowPlayingCard() {
     GlassCard {
         SectionTitle("Now playing")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val shape = RoundedCornerShape(16.dp)
+            val shape = ContinuousShape(16.dp)
             Box(Modifier.size(72.dp).clip(shape).background(Color.White.copy(alpha = 0.1f))) {
                 val bmp = raw
                 if (bmp != null) {
@@ -359,7 +360,7 @@ private fun WeatherCard() {
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = GC.textHi, fontSize = 15.sp),
+                    textStyle = LocalTextStyle.current.copy(color = GC.textHi, fontSize = 15.sp),
                     cursorBrush = SolidColor(GC.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { search() }),
@@ -376,7 +377,7 @@ private fun WeatherCard() {
                 color = GC.textHi, fontSize = 14.sp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(ContinuousShape(14.dp))
                     .clickable {
                         Hub.weatherCfg.value = cfg.copy(city = c.name, lat = c.lat, lon = c.lon)
                         results.clear()
@@ -397,7 +398,7 @@ private fun ArtworkCard() {
         SectionTitle("Artwork")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black),
+                Modifier.size(96.dp).clip(ContinuousShape(12.dp)).background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
                 val p = art?.preview
@@ -415,5 +416,32 @@ private fun ArtworkCard() {
                 SettingRow("Invert") { GlassToggle(cfg.invert) { v -> Hub.artCfg.value = cfg.copy(invert = v) } }
             }
         }
+    }
+}
+
+// ------------------------------------------------------------------ font
+@Composable
+private fun FontCard() {
+    val ctx = LocalContext.current
+    var err by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            err = if (AppFont.install(ctx, uri)) null else "Could not load that file. Pick a .ttf font."
+        }
+    }
+    GlassCard {
+        SectionTitle("App font")
+        Text(AppFont.name, color = GC.accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("The quick brown fox jumps over the lazy dog 0123456789", color = GC.textHi, fontSize = 16.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // "*/*" because file managers report different MIME types for .ttf
+            GlassButton("Choose TTF", primary = true) { picker.launch(arrayOf("*/*")) }
+            GlassButton("Use default") {
+                AppFont.reset(ctx)
+                err = null
+            }
+        }
+        err?.let { Text(it, color = GC.warn, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
     }
 }
