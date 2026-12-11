@@ -62,6 +62,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import android.content.Context
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
+import java.io.File
 
 object GC {
     val bgTop = Color(0xFF070B1E)
@@ -77,9 +101,117 @@ object GC {
     val bad = Color(0xFFFF6B7A)
 }
 
+/** The user's own TTF/OTF font, saved in private app storage. */
+object AppFont {
+    var family by mutableStateOf<FontFamily?>(null)
+        private set
+    var name by mutableStateOf("System default")
+        private set
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("app_font", Context.MODE_PRIVATE)
+
+    fun load(ctx: Context) {
+        val file = prefs(ctx).getString("file", null)?.let { File(ctx.filesDir, it) } ?: return
+        if (!file.exists()) return
+        family = FontFamily(Font(file))
+        name = prefs(ctx).getString("name", null) ?: "Custom font"
+    }
+
+    /** Copies the picked font into the app. Returns false if it is not a usable font. */
+    fun install(ctx: Context, uri: Uri): Boolean {
+        val file = File(ctx.filesDir, "font_${System.currentTimeMillis()}.ttf")
+        val ok = runCatching {
+            ctx.contentResolver.openInputStream(uri)!!.use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                Typeface.Builder(file).build() != null
+            } else {
+                Typeface.createFromFile(file) != Typeface.DEFAULT
+            }
+        }.getOrDefault(false)
+        if (!ok) {
+            file.delete()
+            return false
+        }
+        val label = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: "Custom font"
+        deleteSaved(ctx)
+        prefs(ctx).edit().putString("file", file.name).putString("name", label).apply()
+        load(ctx)
+        return true
+    }
+
+    fun reset(ctx: Context) {
+        deleteSaved(ctx)
+        prefs(ctx).edit().clear().apply()
+        family = null
+        name = "System default"
+    }
+
+    private fun deleteSaved(ctx: Context) {
+        prefs(ctx).getString("file", null)?.let { File(ctx.filesDir, it).delete() }
+    }
+}
+
 @Composable
 fun GlassTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkColorScheme(), content = content)
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        val style = LocalTextStyle.current.copy(fontFamily = AppFont.family)
+        CompositionLocalProvider(LocalTextStyle provides style, content = content)
+    }
+}
+
+/** iOS-style "continuous" corners: the curve eases into the straight edges. */
+class ContinuousShape(private val radius: Dp) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        density: androidx.compose.ui.unit.Density,
+    ): androidx.compose.ui.graphics.Outline {
+        val w = size.width
+        val h = size.height
+        val r = minOf(with(density) { radius.toPx() }, minOf(w, h) / 2f / 1.528665f)
+        val path = Path()
+
+        fun corner(first: Boolean, map: (Float, Float) -> Offset) {
+            fun p(u: Float, v: Float) = map(u * r, v * r)
+            fun curve(a: Offset, b: Offset, c: Offset) = path.cubicTo(a.x, a.y, b.x, b.y, c.x, c.y)
+            val start = p(1.528665f, 0f)
+            if (first) path.moveTo(start.x, start.y) else path.lineTo(start.x, start.y)
+            curve(p(1.088493f, 0f), p(0.868407f, 0f), p(0.631494f, 0.074911f))
+            curve(p(0.372824f, 0.169059f), p(0.169059f, 0.372824f), p(0.074911f, 0.631494f))
+            curve(p(0f, 0.868407f), p(0f, 1.088493f), p(0f, 1.528665f))
+        }
+
+        corner(true) { u, v -> Offset(w - u, v) }       // top right
+        corner(false) { u, v -> Offset(w - v, h - u) }  // bottom right
+        corner(false) { u, v -> Offset(u, h - v) }      // bottom left
+        corner(false) { u, v -> Offset(v, u) }          // top left
+        path.close()
+        return androidx.compose.ui.graphics.Outline.Generic(path)
+    }
+}
+
+private val LocalBackdrop = staticCompositionLocalOf<GraphicsLayer?> { null }
+
+/** Records the background into a layer so that glass cards can blur it. */
+@Composable
+fun GlassScreen(content: @Composable () -> Unit) {
+    val backdrop = rememberGraphicsLayer()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    backdrop.record { this@drawWithContent.drawContent() }
+                    drawLayer(backdrop)
+                }
+        ) { AuroraBackground() }
+        CompositionLocalProvider(LocalBackdrop provides backdrop, content = content)
+    }
 }
 
 /** Slowly drifting colour orbs that the glass cards sit on top of. */
@@ -94,7 +226,9 @@ fun AuroraBackground() {
         fun orb(c: Color, cx: Float, cy: Float, r: Float) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(c.copy(alpha = 0.55f), Color.Transparent),
+                    0f to c.copy(alpha = 0.75f),
+                    0.5f to c.copy(alpha = 0.5f),
+                    0.6f to Color.Transparent,
                     center = Offset(cx, cy),
                     radius = r,
                 ),
@@ -111,11 +245,27 @@ fun AuroraBackground() {
 /** Frosted-glass surface: translucent fill, top sheen and a specular rim light. */
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(28.dp)
+    val shape = ContinuousShape(30.dp)
+    val backdrop = LocalBackdrop.current
+    val blurred = rememberGraphicsLayer()
+    var origin by remember { mutableStateOf(Offset.Zero) }
     Column(
         modifier
             .fillMaxWidth()
+            .onGloballyPositioned { origin = it.positionInRoot() }
             .clip(shape)
+            .drawBehind {
+                if (backdrop != null && Build.VERSION.SDK_INT >= 31) {
+                    val radius = 24.dp.toPx()
+                    blurred.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+                    blurred.record {
+                        translate(-origin.x, -origin.y) { drawLayer(backdrop) }
+                    }
+                    drawLayer(blurred)
+                } else {
+                    drawRect(GC.bgMid.copy(alpha = 0.72f)) // Android 11 and older
+                }
+            }
             .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.17f), Color.White.copy(alpha = 0.05f))))
             .drawWithContent {
                 drawRect(
@@ -289,7 +439,7 @@ fun GlassToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 fun GlassSegment(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val haptic = LocalHapticFeedback.current
-    val outer = RoundedCornerShape(16.dp)
+    val outer = ContinuousShape(16.dp)
     Row(
         Modifier
             .fillMaxWidth()
@@ -307,7 +457,7 @@ fun GlassSegment(options: List<String>, selected: Int, onSelect: (Int) -> Unit) 
             Box(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(13.dp))
+                    .clip(ContinuousShape(13.dp))
                     .background(bg)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         if (!sel) {
